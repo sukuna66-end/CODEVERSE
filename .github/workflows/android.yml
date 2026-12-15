@@ -8,7 +8,7 @@ on:
 jobs:
   apk:
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -16,17 +16,39 @@ jobs:
         with:
           python-version: "3.11"
 
+      # The Android command-line tools that Buildozer downloads need Java 11.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+
       - name: Unit tests (engine + sandbox, both backends)
         run: python -m unittest discover -s tests -t .
 
       - name: System packages for python-for-android
         run: |
           sudo apt-get update
-          sudo apt-get install -y git zip unzip openjdk-17-jdk autoconf automake libtool pkg-config \
+          sudo apt-get install -y git zip unzip autoconf automake libtool pkg-config \
             zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
 
       - name: Install Buildozer
         run: pip install buildozer "cython<3.1" virtualenv setuptools
+
+      # Buildozer picks the newest build-tools it can list, including pre-releases such as
+      # "38.0.0-rc1", which do not exist under that name and make the build fail at "aidl not found".
+      # Restrict it to the stable 34.0.0.
+      - name: Patch Buildozer build-tools selection
+        run: |
+          python - <<'PY'
+          import pathlib
+          import buildozer.targets.android as m
+          p = pathlib.Path(m.__file__)
+          s = p.read_text()
+          old = "build_tools_versions.append(parse(version))"
+          assert s.count(old) == 1, "unexpected Buildozer source layout"
+          p.write_text(s.replace(old, "if version == '34.0.0':\n                build_tools_versions.append(parse(version))"))
+          print("patched", p)
+          PY
 
       - name: Cache Buildozer downloads (SDK, NDK, p4a)
         uses: actions/cache@v4
@@ -34,7 +56,7 @@ jobs:
           path: |
             ~/.buildozer
             .buildozer
-          key: buildozer-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-${{ hashFiles('buildozer.spec', '.github/workflows/android.yml') }}
 
       - name: Build debug APK
         run: buildozer -v android debug
