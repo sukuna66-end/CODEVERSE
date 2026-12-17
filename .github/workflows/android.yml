@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      # The Android command-line tools that Buildozer downloads need Java 11.
+      # Phase 1 needs Java 11: the old Android command-line tools that Buildozer downloads do not run on newer Java.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -58,8 +58,41 @@ jobs:
             .buildozer
           key: buildozer-${{ hashFiles('buildozer.spec', '.github/workflows/android.yml') }}
 
-      - name: Build debug APK
-        run: buildozer -v android debug
+      # Phase 1 (Java 11): downloads SDK/NDK, compiles Python and the native libraries.
+      # It is expected to stop at the Gradle packaging step, which needs Java 17.
+      - name: Build phase 1 - SDK, NDK and native libraries (Java 11)
+        run: |
+          set +e
+          buildozer -v android debug 2>&1 | tee build1.log
+          exit 0
+
+      # Phase 2 (Java 17): the Android Gradle plugin used by this python-for-android release requires Java 17.
+      # Buildozer remembers the finished SDK setup, so it does not call the old sdkmanager again.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build phase 2 - package the APK with Gradle (Java 17)
+        run: |
+          set -o pipefail
+          java -version
+          buildozer -v android debug 2>&1 | tee build2.log
+
+      - name: Show the real error (last Gradle problem)
+        if: failure()
+        run: |
+          echo "===== Gradle / build errors ====="
+          grep -n -B3 -A30 "What went wrong\|FAILURE:\|BUILD FAILED\|error:\|Exception" build2.log | tail -120 || true
+          echo "===== last 40 lines ====="
+          tail -40 build2.log || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: build*.log
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
